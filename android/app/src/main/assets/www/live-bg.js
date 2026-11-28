@@ -1,8 +1,16 @@
-// Living, audio-reactive ambient background for PhoneBox.
-// - When idle: calm, drifting aurora orbs so the panel never feels flat/monotonous.
-// - When music plays: smoothly shifts into a 3-color palette extracted from the album cover
-//   and reacts in real time to PC audio FFT (bass beat pulses, mid glow, treble shimmer wave).
-// - Pauses completely during Night Mode or when the app is backgrounded.
+// Living, theme-specific audio-reactive background & beat visualizer for PhoneBox.
+// Every visual theme has its own distinct music spectrum & beat-response personality:
+//  - default       : Aurora nebula orbs + mirrored liquid soundwave ribbons + beat halo
+//  - nothing       : OLED Glyph dot-matrix LED columns + falling Nothing Red peaks + expanding dot beat rings
+//  - nothing-light : Matte paper center-out dot-matrix EQ + concentric ink & red beat ripples
+//  - cyberpunk     : Night City 3D synthwave grid + neon cyan/magenta/yellow HUD bars + laser FFT + glitch beat flash
+//  - macglass      : Sonoma/Sequoia fluid mesh + Siri-style layered harmonic silk light waves
+//  - industrial    : CNC gunmetal blueprint grid + dual analog VU meter + safety-orange oscilloscope
+//  - retro         : Classic CRT phosphor-green oscilloscope with trail + chunky 8-bit block spectrum
+//  - midnight      : Audio-reactive starfield + expanding sonar beat rings + sapphire horizon wave
+//  - warm          : Lo-Fi vinyl groove arcs + beat-triggered rising amber ember sparks + honey wave
+//  - graphite      : Studio monochrome mirrored precision needle spectrum + crisp horizon reflection
+//  - amoled        : 100% pure black when silent; razor-thin neon OLED edge equalizer only while music plays
 import { api, D, streaming } from './main.js';
 
 const DEFAULT_PALETTE = [
@@ -50,7 +58,6 @@ export function extractPalette(img) {
     const g = c.getContext('2d');
     g.drawImage(img, 0, 0, 24, 24);
     const d = g.getImageData(0, 0, 24, 24).data;
-    // 12 hue buckets (30 deg each) weighted by saturation & brightness
     const buckets = Array.from({ length: 12 }, () => ({ r: 0, g: 0, b: 0, w: 0 }));
     for (let i = 0; i < d.length; i += 4) {
       const r = d[i], gg = d[i + 1], b = d[i + 2];
@@ -106,13 +113,28 @@ export function initLiveBackground() {
   let targetPalette = DEFAULT_PALETTE.map((c) => [...c]);
   const curPalette = DEFAULT_PALETTE.map((c) => [...c]);
 
-  // Audio analysis state
-  const waveBands = new Float32Array(18);
-  const smoothBands = new Float32Array(18);
+  // 24-band FFT analysis + peak-hold physics + beat ripples & particles
+  const BANDS = 24;
+  const waveBands = new Float32Array(BANDS);
+  const smoothBands = new Float32Array(BANDS);
+  const peakBands = new Float32Array(BANDS);
+  const peakAt = new Float64Array(BANDS);
   let bass = 0, mid = 0, high = 0, energy = 0;
   let bassAvg = 0.08, beatPulse = 0, beatSpin = 0;
   let lastAudioAt = 0;
   let lastSpecKeep = 0;
+  let lastRingAt = 0;
+
+  // Expanding beat shockwave rings (used by Nothing, Nothing-Light, Midnight, Cyberpunk)
+  const beatRings = [];
+  // Lightweight reusable particles (stars for Midnight, embers for Warm)
+  const stars = Array.from({ length: 34 }, (_, i) => ({
+    x: ((i * 73 + 17) % 100) / 100,
+    y: ((i * 41 + 29) % 100) / 100,
+    s: 0.6 + (i % 4) * 0.45,
+    ph: i * 1.1,
+  }));
+  const embers = [];
 
   function parseCssAmbient() {
     const raw = getComputedStyle(document.documentElement).getPropertyValue('--ambient').trim();
@@ -134,7 +156,8 @@ export function initLiveBackground() {
 
   function ingestSpectrum(bands) {
     if (!Array.isArray(bands) || !bands.length) return;
-    lastAudioAt = performance.now();
+    const now = performance.now();
+    lastAudioAt = now;
     const n = bands.length;
     let bSum = 0, bCnt = 0, mSum = 0, mCnt = 0, hSum = 0, hCnt = 0;
     for (let i = 0; i < n; i++) {
@@ -150,9 +173,25 @@ export function initLiveBackground() {
     // Adaptive beat onset detection on low frequencies
     const spike = bVal - bassAvg;
     bassAvg = bassAvg * 0.90 + bVal * 0.10;
-    if (spike > 0.065 && bVal > 0.18) {
-      beatPulse = Math.min(1, Math.max(beatPulse, spike * 3.1));
-      beatSpin += spike * 1.4;
+    if (spike > 0.06 && bVal > 0.16) {
+      beatPulse = Math.min(1, Math.max(beatPulse, spike * 3.2));
+      beatSpin += spike * 1.45;
+      if (now - lastRingAt > 170) {
+        lastRingAt = now;
+        beatRings.push({ r: 0.04, a: Math.min(1, 0.55 + spike * 2.4) });
+        if (beatRings.length > 6) beatRings.shift();
+        // Spawn warm embers on beats
+        for (let e = 0; e < 3 && embers.length < 28; e++) {
+          embers.push({
+            x: 0.12 + Math.random() * 0.76,
+            y: 0.96,
+            vx: (Math.random() - 0.5) * 0.08,
+            vy: -(0.14 + Math.random() * 0.24 + spike * 0.2),
+            life: 1,
+            sz: 1.4 + Math.random() * 2.2,
+          });
+        }
+      }
     }
 
     bass = Math.max(bVal, bass * 0.72);
@@ -160,10 +199,10 @@ export function initLiveBackground() {
     high = Math.max(hVal, high * 0.78);
     energy = Math.max(energy * 0.82, Math.min(1, bVal * 0.5 + mVal * 0.35 + hVal * 0.25));
 
-    // Downsample 48 bands into 18 smooth wave points
-    for (let i = 0; i < waveBands.length; i++) {
-      const a = Math.floor(i * n / waveBands.length);
-      const b = Math.max(a + 1, Math.floor((i + 1) * n / waveBands.length));
+    // Downsample 48 bands into 24 smooth spectrum points
+    for (let i = 0; i < BANDS; i++) {
+      const a = Math.floor(i * n / BANDS);
+      const b = Math.max(a + 1, Math.floor((i + 1) * n / BANDS));
       let peak = 0;
       for (let k = a; k < b; k++) peak = Math.max(peak, (bands[k] || 0) / 100);
       waveBands[i] = peak;
@@ -177,8 +216,7 @@ export function initLiveBackground() {
   // Keep agent WASAPI audio spectrum alive while panel is active (not in night mode / paused)
   async function keepSpectrumAlive() {
     const isNight = document.body.classList.contains('night');
-    const isAmoled = document.body.dataset.theme === 'amoled';
-    if (!paused && !isNight && !isAmoled) {
+    if (!paused && !isNight) {
       const mediaPlaying = !!D.state?.media?.playing;
       const stream = streaming();
       const interval = stream ? (mediaPlaying ? 2200 : 3800) : (mediaPlaying ? 65 : 1500);
@@ -195,7 +233,6 @@ export function initLiveBackground() {
   setTimeout(keepSpectrumAlive, 700);
 
   function resize() {
-    // Half-resolution canvas scaled smoothly by CSS: razor-smooth gradients, super low GPU/battery cost
     const scale = 0.5;
     W = Math.max(160, Math.round(window.innerWidth * scale));
     H = Math.max(90, Math.round(window.innerHeight * scale));
@@ -217,11 +254,11 @@ export function initLiveBackground() {
     ctx.fill();
   }
 
-  function drawAudioWave(c0, c1, activeAmt) {
+  function drawAudioWave(c0, c1, activeAmt, baseRatio = 0.96, heightScale = 1.0) {
     if (activeAmt < 0.025) return;
     const pts = smoothBands.length;
-    const baseY = H * 0.96;
-    const maxH = H * (0.14 + beatPulse * 0.08);
+    const baseY = H * baseRatio;
+    const maxH = H * (0.14 + beatPulse * 0.09) * heightScale;
 
     const drawRibbon = (mirrorShift, heightMul, alpha, rgbA, rgbB) => {
       const grad = ctx.createLinearGradient(0, baseY - maxH, W, baseY);
@@ -234,14 +271,14 @@ export function initLiveBackground() {
       for (let i = 0; i < pts; i++) {
         const idx = mirrorShift ? (pts - 1 - i) : i;
         const x = (i / (pts - 1)) * W;
-        const wave = Math.sin(phase * 1.6 + i * 0.55 + (mirrorShift ? 1.8 : 0)) * 0.08;
+        const wave = Math.sin(phase * 1.6 + i * 0.45 + (mirrorShift ? 1.8 : 0)) * 0.07;
         const amp = Math.max(0, smoothBands[idx] + wave * activeAmt) * maxH * heightMul * activeAmt;
         const y = baseY - amp;
         if (i === 0) ctx.lineTo(x, y);
         else {
           const px = ((i - 1) / (pts - 1)) * W;
           const prevIdx = mirrorShift ? (pts - i) : (i - 1);
-          const pWave = Math.sin(phase * 1.6 + (i - 1) * 0.55 + (mirrorShift ? 1.8 : 0)) * 0.08;
+          const pWave = Math.sin(phase * 1.6 + (i - 1) * 0.45 + (mirrorShift ? 1.8 : 0)) * 0.07;
           const pAmp = Math.max(0, smoothBands[prevIdx] + pWave * activeAmt) * maxH * heightMul * activeAmt;
           const py = baseY - pAmp;
           const mx = (px + x) * 0.5;
@@ -255,14 +292,53 @@ export function initLiveBackground() {
       ctx.fill();
     };
 
-    drawRibbon(false, 1.0, 0.22 * activeAmt, c0, c1);
-    drawRibbon(true, 0.68, 0.16 * activeAmt, c1, c0);
+    drawRibbon(false, 1.0, 0.24 * activeAmt, c0, c1);
+    drawRibbon(true, 0.68, 0.17 * activeAmt, c1, c0);
+  }
+
+  // Draws Siri-style multi-layered translucent harmonic silk waves for MacBook Glass
+  function drawSilkHarmonicWave(rgb, ampMul, freqMul, phaseOff, alpha, activeAmt) {
+    const pts = smoothBands.length;
+    const baseY = H * 0.89;
+    const maxH = H * (0.18 + beatPulse * 0.10) * ampMul;
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let i = 0; i < pts; i++) {
+      const t = i / (pts - 1);
+      const env = Math.sin(t * Math.PI); // taper neatly at left & right edges
+      const x = t * W;
+      const harmonic = Math.sin(t * Math.PI * freqMul + phase * 2.1 + phaseOff) * 0.28 + 0.72;
+      const amp = smoothBands[i] * env * harmonic * maxH * activeAmt;
+      const y = baseY - amp;
+      if (i === 0) ctx.lineTo(x, y);
+      else {
+        const pt = (i - 1) / (pts - 1);
+        const pEnv = Math.sin(pt * Math.PI);
+        const pHarm = Math.sin(pt * Math.PI * freqMul + phase * 2.1 + phaseOff) * 0.28 + 0.72;
+        const py = baseY - smoothBands[i - 1] * pEnv * pHarm * maxH * activeAmt;
+        const mx = (pt * W + x) * 0.5;
+        ctx.quadraticCurveTo(pt * W, py, mx, (py + y) * 0.5);
+      }
+    }
+    ctx.lineTo(W, baseY);
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, baseY - maxH, 0, H);
+    g.addColorStop(0, `rgba(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0},${(alpha * activeAmt).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0},0)`);
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    // Specular silk crest line
+    ctx.strokeStyle = `rgba(255,255,255,${(alpha * 0.85 * activeAmt).toFixed(3)})`;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
   }
 
   function frame(now) {
     raf = 0;
     if (paused) return;
-    if (document.body.classList.contains('night') || document.body.dataset.theme === 'amoled') {
+    if (document.body.classList.contains('night')) {
       ctx.clearRect(0, 0, W, H);
       raf = requestAnimationFrame(frame);
       return;
@@ -278,13 +354,33 @@ export function initLiveBackground() {
       mid *= Math.exp(-dt * 4);
       high *= Math.exp(-dt * 4);
       energy *= Math.exp(-dt * 3);
-      for (let i = 0; i < waveBands.length; i++) waveBands[i] *= Math.exp(-dt * 5);
+      for (let i = 0; i < BANDS; i++) waveBands[i] *= Math.exp(-dt * 5);
     }
     beatPulse *= Math.exp(-dt * 5.2);
-    for (let i = 0; i < smoothBands.length; i++) {
+    for (let i = 0; i < BANDS; i++) {
       const target = waveBands[i];
-      const rate = target > smoothBands[i] ? 18 : 7.5;
+      const rate = target > smoothBands[i] ? 20 : 7.8;
       smoothBands[i] += (target - smoothBands[i]) * Math.min(1, dt * rate);
+      if (smoothBands[i] >= peakBands[i]) {
+        peakBands[i] = smoothBands[i];
+        peakAt[i] = now;
+      } else if (now - peakAt[i] > 320) {
+        peakBands[i] = Math.max(smoothBands[i], peakBands[i] - dt * 0.95);
+      }
+    }
+
+    // Update beat shockwave rings & warm ember particles
+    for (let i = beatRings.length - 1; i >= 0; i--) {
+      beatRings[i].r += dt * (0.48 + bass * 0.35);
+      beatRings[i].a -= dt * 0.82;
+      if (beatRings[i].a <= 0.01) beatRings.splice(i, 1);
+    }
+    for (let i = embers.length - 1; i >= 0; i--) {
+      const e = embers[i];
+      e.x += e.vx * dt;
+      e.y += e.vy * dt;
+      e.life -= dt * 0.58;
+      if (e.life <= 0 || e.y < 0.05) embers.splice(i, 1);
     }
 
     // Smoothly cross-fade palette toward current song cover / theme
@@ -295,7 +391,6 @@ export function initLiveBackground() {
       }
     }
 
-    // Advance organic drift phase (faster when music is energetic!)
     const speed = 0.22 + energy * 0.95 + beatPulse * 0.65;
     phase += dt * speed;
     const hueWobble = Math.sin(phase * 0.35 + beatSpin * 0.6) * (10 + energy * 18);
@@ -307,54 +402,91 @@ export function initLiveBackground() {
     ctx.clearRect(0, 0, W, H);
     const theme = document.body.dataset.theme || 'default';
     const minDim = Math.min(W, H);
-    const musicActive = Math.min(1, energy * 2.2);
+    const musicActive = Math.min(1, energy * 2.4);
 
+    // ------------------------------------------------------------------ 1. AMOLED
+    if (theme === 'amoled') {
+      // Pure OLED #000000 when silent; ultra-thin razor neon edge equalizer ONLY while music plays
+      if (musicActive > 0.04) {
+        const bw = W / BANDS;
+        const maxH = H * (0.14 + beatPulse * 0.06);
+        for (let i = 0; i < BANDS; i++) {
+          const h = Math.max(1.5, smoothBands[i] * maxH * musicActive);
+          const x = i * bw + bw * 0.22;
+          const w = Math.max(1.5, bw * 0.56);
+          ctx.fillStyle = `rgba(${c0[0] | 0},${c0[1] | 0},${c0[2] | 0},${(0.75 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x, H - h, w, h);
+          const py = H - peakBands[i] * maxH * musicActive - 2.5;
+          ctx.fillStyle = `rgba(255,255,255,${(0.85 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x, py, w, 1.5);
+        }
+      }
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+
+    // ------------------------------------------------------------------ 2. NOTHING OS (Dark)
     if (theme === 'nothing') {
-      // Nothing OS Glyph Dot-Matrix Canvas: pure OLED black, subtle breathing Glyph rings & LED dot EQ
       ctx.fillStyle = '#050505';
       ctx.fillRect(0, 0, W, H);
 
-      const cx = W * 0.72 + Math.sin(phase * 0.4) * W * 0.04;
-      const cy = H * 0.42 + Math.cos(phase * 0.35) * H * 0.04;
-      const baseR = minDim * (0.28 + bass * 0.10 + beatPulse * 0.14);
+      const cx = W * 0.73 + Math.sin(phase * 0.35) * W * 0.03;
+      const cy = H * 0.40 + Math.cos(phase * 0.30) * H * 0.03;
+      const baseR = minDim * (0.26 + bass * 0.12 + beatPulse * 0.16);
 
-      // Subtle monochrome Glyph arc + pulsing Nothing Red outer dot ring
-      ctx.strokeStyle = `rgba(255,255,255,${(0.08 + mid * 0.14 + beatPulse * 0.12).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.5, minDim * 0.006);
+      // Expanding dot-matrix Glyph beat shockwave rings
+      for (const ring of beatRings) {
+        ctx.strokeStyle = `rgba(215,25,33,${(ring.a * 0.55).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.5, minDim * 0.005);
+        ctx.setLineDash([2, 6]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, minDim * (0.18 + ring.r * 0.72), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Twin Glyph LED arcs (White mid-arc + Nothing Red bass-arc)
+      ctx.strokeStyle = `rgba(255,255,255,${(0.10 + mid * 0.24 + beatPulse * 0.14).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2, minDim * 0.008);
       ctx.setLineDash([4, 6]);
       ctx.beginPath();
-      ctx.arc(cx, cy, baseR, phase * 0.3, phase * 0.3 + Math.PI * 1.35);
+      ctx.arc(cx, cy, baseR, phase * 0.35, phase * 0.35 + Math.PI * (0.95 + mid * 0.7));
       ctx.stroke();
 
-      ctx.strokeStyle = `rgba(215,25,33,${(0.14 + bass * 0.25 + beatPulse * 0.35).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.5, minDim * 0.005);
-      ctx.setLineDash([2, 8]);
+      ctx.strokeStyle = `rgba(215,25,33,${(0.18 + bass * 0.35 + beatPulse * 0.42).toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.8, minDim * 0.007);
+      ctx.setLineDash([2, 7]);
       ctx.beginPath();
-      ctx.arc(cx, cy, baseR * 1.24, -phase * 0.45, -phase * 0.45 + Math.PI * 0.9);
+      ctx.arc(cx, cy, baseR * 1.24, -phase * 0.45, -phase * 0.45 + Math.PI * (0.7 + bass * 0.8));
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Soft Nothing Red ambient LED glow on left & beat flash
-      drawOrb(W * 0.15, H * 0.28, minDim * (0.36 + beatPulse * 0.2), [215, 25, 33], 0.07 + beatPulse * 0.14);
-      drawOrb(cx, cy, minDim * (0.42 + bass * 0.18), [255, 255, 255], 0.045 + mid * 0.06);
+      drawOrb(W * 0.14, H * 0.28, minDim * (0.34 + beatPulse * 0.22), [215, 25, 33], 0.07 + beatPulse * 0.16);
 
-      // Dot-matrix LED audio bars along bottom when music is playing
-      if (musicActive > 0.03) {
-        const cols = smoothBands.length;
+      // Dot-matrix LED columns with falling Nothing Red peak-hold dots
+      if (musicActive > 0.025) {
+        const cols = BANDS;
         const stepX = W / cols;
-        const dotStep = Math.max(5, Math.round(H * 0.032));
-        const maxDots = 7;
+        const dotStep = Math.max(4.5, Math.round(H * 0.032));
+        const maxDots = 9;
+        const r = Math.max(1.3, dotStep * 0.30);
         for (let i = 0; i < cols; i++) {
           const lit = Math.round(Math.min(1, smoothBands[i] * 1.25) * maxDots * musicActive);
+          const pk = Math.min(maxDots - 1, Math.round(Math.min(1, peakBands[i] * 1.25) * maxDots * musicActive));
           const x = (i + 0.5) * stepX;
           for (let d = 0; d < lit; d++) {
-            const y = H - 8 - d * dotStep;
-            const isPeak = d === lit - 1 && lit >= 4;
-            ctx.fillStyle = isPeak
-              ? `rgba(215,25,33,${(0.65 * musicActive).toFixed(3)})`
-              : `rgba(245,245,245,${((0.18 + (d / maxDots) * 0.32) * musicActive).toFixed(3)})`;
+            const y = H - 7 - d * dotStep;
+            const hot = d >= maxDots - 2;
+            ctx.fillStyle = hot
+              ? `rgba(215,25,33,${(0.85 * musicActive).toFixed(3)})`
+              : `rgba(245,245,245,${((0.18 + (d / maxDots) * 0.48) * musicActive).toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(x, y, Math.max(1.4, dotStep * 0.28), 0, Math.PI * 2);
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          if (pk > 0) {
+            ctx.fillStyle = `rgba(215,25,33,${(0.92 * musicActive).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(x, H - 7 - pk * dotStep, r * 1.12, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -363,47 +495,61 @@ export function initLiveBackground() {
       return;
     }
 
+    // ------------------------------------------------------------------ 3. NOTHING OS LIGHT
     if (theme === 'nothing-light') {
-      // Nothing OS Light Paper Canvas: matte paper white with subtle charcoal Glyph arcs & Nothing Red LEDs
       ctx.fillStyle = '#efefe9';
       ctx.fillRect(0, 0, W, H);
 
-      const cx = W * 0.72 + Math.sin(phase * 0.4) * W * 0.04;
-      const cy = H * 0.42 + Math.cos(phase * 0.35) * H * 0.04;
-      const baseR = minDim * (0.28 + bass * 0.10 + beatPulse * 0.14);
+      const cx = W * 0.72 + Math.sin(phase * 0.35) * W * 0.03;
+      const cy = H * 0.42 + Math.cos(phase * 0.3) * H * 0.03;
+      const baseR = minDim * (0.26 + bass * 0.12 + beatPulse * 0.16);
 
-      ctx.strokeStyle = `rgba(18,18,18,${(0.10 + mid * 0.14).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.5, minDim * 0.006);
+      // Concentric ink & Nothing Red beat ripples on matte paper
+      for (const ring of beatRings) {
+        ctx.strokeStyle = `rgba(215,25,33,${(ring.a * 0.48).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.5, minDim * 0.005);
+        ctx.setLineDash([2, 6]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, minDim * (0.16 + ring.r * 0.72), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(18,18,18,${(0.11 + mid * 0.22).toFixed(3)})`;
+      ctx.lineWidth = Math.max(2, minDim * 0.007);
       ctx.setLineDash([4, 6]);
       ctx.beginPath();
       ctx.arc(cx, cy, baseR, phase * 0.3, phase * 0.3 + Math.PI * 1.35);
       ctx.stroke();
-
-      ctx.strokeStyle = `rgba(215,25,33,${(0.18 + bass * 0.25 + beatPulse * 0.35).toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.5, minDim * 0.005);
-      ctx.setLineDash([2, 8]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, baseR * 1.24, -phase * 0.45, -phase * 0.45 + Math.PI * 0.9);
-      ctx.stroke();
       ctx.setLineDash([]);
 
-      if (musicActive > 0.03) {
-        const cols = smoothBands.length;
-        const stepX = W / cols;
-        const dotStep = Math.max(5, Math.round(H * 0.032));
-        const maxDots = 7;
-        for (let i = 0; i < cols; i++) {
-          const lit = Math.round(Math.min(1, smoothBands[i] * 1.25) * maxDots * musicActive);
-          const x = (i + 0.5) * stepX;
-          for (let d = 0; d < lit; d++) {
-            const y = H - 8 - d * dotStep;
-            const isPeak = d === lit - 1 && lit >= 4;
-            ctx.fillStyle = isPeak
-              ? `rgba(215,25,33,${(0.75 * musicActive).toFixed(3)})`
-              : `rgba(18,18,18,${((0.18 + (d / maxDots) * 0.30) * musicActive).toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(x, y, Math.max(1.4, dotStep * 0.28), 0, Math.PI * 2);
-            ctx.fill();
+      // Mirrored center-out dot-matrix paper EQ
+      if (musicActive > 0.025) {
+        const half = BANDS / 2;
+        const stepX = (W * 0.5) / half;
+        const dotStep = Math.max(4.5, Math.round(H * 0.030));
+        const maxDots = 8;
+        const r = Math.max(1.3, dotStep * 0.29);
+        for (let i = 0; i < half; i++) {
+          const val = smoothBands[i];
+          const lit = Math.round(Math.min(1, val * 1.25) * maxDots * musicActive);
+          const pk = Math.min(maxDots - 1, Math.round(Math.min(1, peakBands[i] * 1.25) * maxDots * musicActive));
+          const xL = W * 0.5 - (i + 0.5) * stepX;
+          const xR = W * 0.5 + (i + 0.5) * stepX;
+          for (const x of [xL, xR]) {
+            for (let d = 0; d < lit; d++) {
+              const y = H - 7 - d * dotStep;
+              ctx.fillStyle = d >= maxDots - 2
+                ? `rgba(215,25,33,${(0.85 * musicActive).toFixed(3)})`
+                : `rgba(18,18,18,${((0.16 + (d / maxDots) * 0.42) * musicActive).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(x, y, r, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            if (pk > 0) {
+              ctx.fillStyle = `rgba(215,25,33,${(0.92 * musicActive).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(x, H - 7 - pk * dotStep, r * 1.15, 0, Math.PI * 2);
+              ctx.fill();
+            }
           }
         }
       }
@@ -411,80 +557,83 @@ export function initLiveBackground() {
       return;
     }
 
-    if (theme === 'retro') {
-      // Classic Phosphor CRT Green Terminal Grid + Oscilloscope
-      ctx.fillStyle = '#030a04';
-      ctx.fillRect(0, 0, W, H);
-      const step = Math.max(16, Math.round(minDim * 0.09));
-      ctx.strokeStyle = 'rgba(51, 255, 102, 0.07)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let x = 0; x <= W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
-      for (let y = 0; y <= H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
-      ctx.stroke();
-
-      ctx.globalCompositeOperation = 'lighter';
-      drawOrb(W * 0.5, H * 0.5, minDim * (0.75 + beatPulse * 0.2), [51, 255, 102], 0.08 + bass * 0.08 + beatPulse * 0.10);
-      if (musicActive > 0.03) {
-        const pts = smoothBands.length;
-        ctx.beginPath();
-        for (let i = 0; i < pts; i++) {
-          const x = (i / (pts - 1)) * W;
-          const y = H * 0.90 - smoothBands[i] * H * 0.22 * musicActive;
-          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = `rgba(51, 255, 102, ${(0.85 * musicActive).toFixed(3)})`;
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
-      raf = requestAnimationFrame(frame);
-      return;
-    }
-
+    // ------------------------------------------------------------------ 4. CYBERPUNK 2077
     if (theme === 'cyberpunk') {
-      // Night City Neon HUD Grid + Electric Cyan/Magenta/Yellow Plasma + Laser FFT
       const bgGrad = ctx.createLinearGradient(0, 0, W, H);
       bgGrad.addColorStop(0, '#05040f');
       bgGrad.addColorStop(0.55, '#09061d');
-      bgGrad.addColorStop(1, '#12051d');
+      bgGrad.addColorStop(1, '#140522');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Subtle glowing cyber HUD grid
-      const gridStep = Math.max(18, Math.round(minDim * 0.095));
-      ctx.strokeStyle = 'rgba(0, 240, 255, 0.075)';
+      // Scrolling 3D perspective synthwave grid at the bottom half (accelerates on beats!)
+      const horizonY = H * 0.56;
+      ctx.strokeStyle = `rgba(0, 240, 255, ${(0.08 + beatPulse * 0.14).toFixed(3)})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
-      const scrollY = (phase * 14) % gridStep;
-      for (let x = 0; x <= W; x += gridStep) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
-      for (let y = scrollY; y <= H; y += gridStep) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+      for (let i = -8; i <= 8; i++) {
+        ctx.moveTo(W * 0.5 + i * (W * 0.035), horizonY);
+        ctx.lineTo(W * 0.5 + i * (W * 0.17), H);
+      }
+      const gridScroll = (phase * 0.9) % 1;
+      for (let k = 0; k < 7; k++) {
+        const f = ((k + gridScroll) / 7);
+        const y = horizonY + f * f * (H - horizonY);
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+      }
       ctx.stroke();
 
       ctx.globalCompositeOperation = 'lighter';
-      drawOrb(W * (0.78 + Math.sin(phase * 0.7) * 0.08), H * 0.28, minDim * (0.64 + bass * 0.3 + beatPulse * 0.35), [0, 240, 255], 0.20 + bass * 0.18 + beatPulse * 0.20);
-      drawOrb(W * (0.18 + Math.cos(phase * 0.55) * 0.08), H * 0.72, minDim * (0.60 + mid * 0.28), [255, 42, 109], 0.18 + mid * 0.18 + beatPulse * 0.14);
-      drawOrb(W * (0.48 + Math.sin(phase * 0.45) * 0.16), H * 0.15, minDim * (0.42 + high * 0.22 + beatPulse * 0.24), [252, 238, 10], 0.09 + beatPulse * 0.16);
+      drawOrb(W * (0.78 + Math.sin(phase * 0.7) * 0.08), H * 0.26, minDim * (0.64 + bass * 0.34 + beatPulse * 0.38), [0, 240, 255], 0.20 + bass * 0.20 + beatPulse * 0.22);
+      drawOrb(W * (0.18 + Math.cos(phase * 0.55) * 0.08), H * 0.72, minDim * (0.58 + mid * 0.28), [255, 42, 109], 0.18 + mid * 0.18 + beatPulse * 0.16);
+      drawOrb(W * (0.50 + Math.sin(phase * 0.45) * 0.16), H * 0.14, minDim * (0.42 + high * 0.24 + beatPulse * 0.28), [252, 238, 10], 0.09 + beatPulse * 0.20);
 
-      if (musicActive > 0.03) {
-        // Neon laser FFT waveform
-        const pts = smoothBands.length;
+      // Glitch scan flash bar on strong kick beats
+      if (beatPulse > 0.35) {
+        const gy = ((Math.sin(phase * 17) * 0.5 + 0.5) * H * 0.75) + H * 0.1;
+        ctx.fillStyle = `rgba(255,42,109,${(beatPulse * 0.22).toFixed(3)})`;
+        ctx.fillRect(0, gy, W, 2.5);
+        ctx.fillStyle = `rgba(0,240,255,${(beatPulse * 0.20).toFixed(3)})`;
+        ctx.fillRect(0, gy + 3, W, 1.5);
+      }
+
+      if (musicActive > 0.025) {
+        // Neon HUD equalizer towers (Cyan -> Magenta) + Electric Yellow floating peak bars
+        const bw = W / BANDS;
+        const maxH = H * (0.28 + beatPulse * 0.12);
+        const barGrad = ctx.createLinearGradient(0, H, 0, H - maxH);
+        barGrad.addColorStop(0, `rgba(0,240,255,${(0.32 * musicActive).toFixed(3)})`);
+        barGrad.addColorStop(0.6, `rgba(255,42,109,${(0.45 * musicActive).toFixed(3)})`);
+        barGrad.addColorStop(1, `rgba(252,238,10,${(0.70 * musicActive).toFixed(3)})`);
+        for (let i = 0; i < BANDS; i++) {
+          const h = smoothBands[i] * maxH * musicActive;
+          const x = i * bw + bw * 0.16;
+          const w = Math.max(2, bw * 0.68);
+          ctx.fillStyle = barGrad;
+          ctx.fillRect(x, H - h, w, h);
+          const py = H - peakBands[i] * maxH * musicActive - 3;
+          ctx.fillStyle = `rgba(252,238,10,${(0.90 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x, py, w, 2);
+        }
+
+        // Sharp laser FFT crest line
         ctx.beginPath();
-        for (let i = 0; i < pts; i++) {
-          const x = (i / (pts - 1)) * W;
-          const y = H * 0.93 - smoothBands[i] * H * (0.20 + beatPulse * 0.10) * musicActive;
+        for (let i = 0; i < BANDS; i++) {
+          const x = ((i + 0.5) / BANDS) * W;
+          const y = H - smoothBands[i] * maxH * musicActive - 4;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(252,238,10,${(0.75 * musicActive).toFixed(3)})`;
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(0,240,255,${(0.75 * musicActive).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
-        drawAudioWave([0, 240, 255], [255, 42, 109], musicActive);
       }
       raf = requestAnimationFrame(frame);
       return;
     }
 
+    // ------------------------------------------------------------------ 5. MACBOOK LIQUID GLASS
     if (theme === 'macglass') {
-      // macOS Sonoma / Sequoia Luminous Fluid Mesh Wallpaper (built for heavy frosted Liquid Glass refraction)
       const bgGrad = ctx.createLinearGradient(0, 0, W, H);
       bgGrad.addColorStop(0, '#0c1836');
       bgGrad.addColorStop(0.5, '#131b3a');
@@ -493,54 +642,76 @@ export function initLiveBackground() {
       ctx.fillRect(0, 0, W, H);
 
       const useArt = D.state?.media?.playing && energy > 0.03;
-      const m0 = useArt ? c0 : [56, 189, 248];   // Apple Sky Cyan
-      const m1 = useArt ? c1 : [129, 140, 248];  // Sonoma Iris Indigo
-      const m2 = useArt ? c2 : [244, 114, 182];  // Sequoia Rose Pink
-      const m3 = useArt ? hslShift(c0, 80) : [52, 211, 153]; // Aurora Mint
+      const m0 = useArt ? c0 : [56, 189, 248];
+      const m1 = useArt ? c1 : [129, 140, 248];
+      const m2 = useArt ? c2 : [244, 114, 182];
+      const m3 = useArt ? hslShift(c0, 80) : [52, 211, 153];
 
       ctx.globalCompositeOperation = 'lighter';
-      drawOrb(W * (0.18 + Math.sin(phase * 0.42) * 0.12), H * (0.26 + Math.cos(phase * 0.36) * 0.14), minDim * (0.85 + bass * 0.25), m0, 0.34 + bass * 0.14);
-      drawOrb(W * (0.80 + Math.cos(phase * 0.38) * 0.11), H * (0.30 + Math.sin(phase * 0.44) * 0.14), minDim * (0.88 + mid * 0.24), m1, 0.32 + mid * 0.14);
-      drawOrb(W * (0.56 + Math.sin(phase * 0.34 + 1.6) * 0.18), H * (0.82 + Math.cos(phase * 0.40) * 0.10), minDim * (0.78 + high * 0.22), m2, 0.28 + high * 0.12 + beatPulse * 0.10);
-      drawOrb(W * (0.30 + Math.cos(phase * 0.30 + 2.2) * 0.15), H * (0.76 + Math.sin(phase * 0.32) * 0.10), minDim * 0.65, m3, 0.18 + beatPulse * 0.08);
-      drawAudioWave(m0, m2, musicActive * 0.85);
+      drawOrb(W * (0.18 + Math.sin(phase * 0.42) * 0.12), H * (0.26 + Math.cos(phase * 0.36) * 0.14), minDim * (0.85 + bass * 0.28), m0, 0.34 + bass * 0.15);
+      drawOrb(W * (0.80 + Math.cos(phase * 0.38) * 0.11), H * (0.30 + Math.sin(phase * 0.44) * 0.14), minDim * (0.88 + mid * 0.26), m1, 0.32 + mid * 0.15);
+      drawOrb(W * (0.56 + Math.sin(phase * 0.34 + 1.6) * 0.18), H * (0.82 + Math.cos(phase * 0.40) * 0.10), minDim * (0.78 + high * 0.24), m2, 0.28 + high * 0.14 + beatPulse * 0.12);
+      drawOrb(W * (0.30 + Math.cos(phase * 0.30 + 2.2) * 0.15), H * (0.76 + Math.sin(phase * 0.32) * 0.10), minDim * 0.65, m3, 0.18 + beatPulse * 0.10);
+
+      // Siri-style 3-layer harmonic translucent silk audio ribbons
+      if (musicActive > 0.025) {
+        drawSilkHarmonicWave(m0, 1.15, 2.0, 0.0, 0.34, musicActive);
+        drawSilkHarmonicWave(m1, 0.92, 3.0, 1.4, 0.30, musicActive);
+        drawSilkHarmonicWave(m2, 0.72, 4.0, 2.8, 0.28, musicActive);
+      }
       raf = requestAnimationFrame(frame);
       return;
     }
 
+    // ------------------------------------------------------------------ 6. INDUSTRIAL (Teenage Eng / Braun)
     if (theme === 'industrial') {
-      // Industrial / Teenage Engineering Machined Gunmetal Chassis & Safety-Orange Oscilloscope
       const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
       bgGrad.addColorStop(0, '#191b20');
-      bgGrad.addColorStop(1, '#131519');
+      bgGrad.addColorStop(1, '#121418');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Fine engineering blueprint grid + tick marks
+      // Precision CNC engineering grid + scale ticks
       const step = Math.max(16, Math.round(minDim * 0.085));
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.036)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = 0; x <= W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
       for (let y = 0; y <= H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
       ctx.stroke();
 
-      // Subtle warm amber indicator glow
       ctx.globalCompositeOperation = 'lighter';
-      drawOrb(W * 0.78, H * 0.24, minDim * (0.45 + beatPulse * 0.22), [255, 90, 31], 0.07 + bass * 0.08 + beatPulse * 0.10);
-      drawOrb(W * 0.22, H * 0.78, minDim * 0.40, [245, 158, 11], 0.05 + mid * 0.06);
+      drawOrb(W * 0.78, H * 0.24, minDim * (0.45 + beatPulse * 0.25), [255, 90, 31], 0.07 + bass * 0.09 + beatPulse * 0.12);
+      drawOrb(W * 0.22, H * 0.78, minDim * 0.40, [245, 158, 11], 0.05 + mid * 0.07);
 
-      // Precision amber/orange oscilloscope trace along bottom when audio plays
-      if (musicActive > 0.03) {
-        const pts = smoothBands.length;
+      if (musicActive > 0.025) {
+        // Stepped hardware LED VU segments along the bottom + Safety Orange oscilloscope trace
+        const bw = W / BANDS;
+        const segH = Math.max(3, Math.round(H * 0.022));
+        const segGap = 2;
+        const maxSegs = 8;
+        for (let i = 0; i < BANDS; i++) {
+          const lit = Math.round(Math.min(1, smoothBands[i] * 1.2) * maxSegs * musicActive);
+          const x = i * bw + bw * 0.14;
+          const w = Math.max(2, bw * 0.72);
+          for (let s = 0; s < lit; s++) {
+            const y = H - 6 - (s + 1) * (segH + segGap);
+            const overload = s >= maxSegs - 2;
+            ctx.fillStyle = overload
+              ? `rgba(255,90,31,${(0.75 * musicActive).toFixed(3)})`
+              : `rgba(245,158,11,${((0.18 + (s / maxSegs) * 0.38) * musicActive).toFixed(3)})`;
+            ctx.fillRect(x, y, w, segH);
+          }
+        }
+        // Crisp analog oscilloscope trace riding above the VU segments
         ctx.beginPath();
-        for (let i = 0; i < pts; i++) {
-          const x = (i / (pts - 1)) * W;
-          const osc = Math.sin(phase * 3.0 + i * 0.9) * 3;
-          const y = H * 0.92 - smoothBands[i] * H * 0.16 * musicActive + osc * musicActive;
+        for (let i = 0; i < BANDS; i++) {
+          const x = ((i + 0.5) / BANDS) * W;
+          const osc = Math.sin(phase * 4.2 + i * 0.85) * (2.5 + beatPulse * 3.5);
+          const y = H * 0.86 - smoothBands[i] * H * 0.18 * musicActive + osc * musicActive;
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(255, 90, 31, ${(0.72 * musicActive).toFixed(3)})`;
+        ctx.strokeStyle = `rgba(255,90,31,${(0.82 * musicActive).toFixed(3)})`;
         ctx.lineWidth = 1.8;
         ctx.stroke();
       }
@@ -548,47 +719,187 @@ export function initLiveBackground() {
       return;
     }
 
-    // Subtle rich dark wash (Default / Midnight / Warm / Graphite)
+    // ------------------------------------------------------------------ 7. RETRO CRT TERMINAL
+    if (theme === 'retro') {
+      ctx.fillStyle = '#030a04';
+      ctx.fillRect(0, 0, W, H);
+      const step = Math.max(16, Math.round(minDim * 0.09));
+      ctx.strokeStyle = `rgba(51, 255, 102, ${(0.065 + beatPulse * 0.06).toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += step) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+      for (let y = 0; y <= H; y += step) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+      ctx.stroke();
+
+      ctx.globalCompositeOperation = 'lighter';
+      drawOrb(W * 0.5, H * 0.5, minDim * (0.72 + beatPulse * 0.25), [51, 255, 102], 0.08 + bass * 0.09 + beatPulse * 0.14);
+
+      if (musicActive > 0.025) {
+        // Chunky 8-bit phosphor green block bars + glowing dual CRT vector oscilloscope
+        const bw = W / BANDS;
+        const blkH = Math.max(3, Math.round(H * 0.024));
+        const maxBlks = 9;
+        for (let i = 0; i < BANDS; i++) {
+          const lit = Math.round(Math.min(1, smoothBands[i] * 1.2) * maxBlks * musicActive);
+          const x = Math.round(i * bw + bw * 0.15);
+          const w = Math.max(2, Math.round(bw * 0.70));
+          for (let b = 0; b < lit; b++) {
+            const y = H - 5 - (b + 1) * (blkH + 1.5);
+            ctx.fillStyle = `rgba(51,255,102,${((0.16 + (b / maxBlks) * 0.45) * musicActive).toFixed(3)})`;
+            ctx.fillRect(x, y, w, blkH);
+          }
+        }
+        // Bright CRT vector oscilloscope trace with phosphor ghost trail
+        for (const [offsetY, alpha, lw] of [[3, 0.28, 3.2], [0, 0.88, 1.8]]) {
+          ctx.beginPath();
+          for (let i = 0; i < BANDS; i++) {
+            const x = (i / (BANDS - 1)) * W;
+            const y = H * 0.82 - smoothBands[i] * H * 0.22 * musicActive + Math.sin(phase * 5 + i) * 2.5 * musicActive + offsetY;
+            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = `rgba(110,255,145,${(alpha * musicActive).toFixed(3)})`;
+          ctx.lineWidth = lw;
+          ctx.stroke();
+        }
+      }
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+
+    // ------------------------------------------------------------------ 8. MIDNIGHT (Starfield + Sonar)
+    if (theme === 'midnight') {
+      const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+      bgGrad.addColorStop(0, '#040814');
+      bgGrad.addColorStop(1, '#091128');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.globalCompositeOperation = 'lighter';
+      // Twinkling audio-reactive starfield
+      for (const st of stars) {
+        const tw = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(phase * 1.8 + st.ph)) + high * 0.35;
+        ctx.fillStyle = `rgba(190,215,255,${Math.min(0.9, tw).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(st.x * W, st.y * H, st.s * (1 + beatPulse * 0.45), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Expanding deep-blue sonar beat rings
+      for (const ring of beatRings) {
+        ctx.strokeStyle = `rgba(96,165,250,${(ring.a * 0.42).toFixed(3)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(W * 0.5, H * 0.5, minDim * (0.10 + ring.r * 0.85), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      drawOrb(W * 0.72, H * 0.30, minDim * (0.70 + bass * 0.32), [59, 130, 246], 0.22 + bass * 0.18);
+      drawOrb(W * 0.22, H * 0.65, minDim * (0.62 + mid * 0.28), [129, 140, 248], 0.16 + mid * 0.16);
+      drawAudioWave([56, 189, 248], [129, 140, 248], musicActive, 0.96, 1.15);
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+
+    // ------------------------------------------------------------------ 9. WARM (Vinyl Grooves + Embers)
+    if (theme === 'warm') {
+      const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+      bgGrad.addColorStop(0, '#0e0907');
+      bgGrad.addColorStop(1, '#1a100a');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.globalCompositeOperation = 'lighter';
+      drawOrb(W * 0.72, H * 0.32, minDim * (0.68 + bass * 0.34), [245, 158, 11], 0.20 + bass * 0.18 + beatPulse * 0.16);
+      drawOrb(W * 0.24, H * 0.72, minDim * (0.60 + mid * 0.28), [234, 88, 12], 0.16 + mid * 0.15);
+
+      // Rotating vinyl groove rings behind media area
+      for (let g = 0; g < 3; g++) {
+        ctx.strokeStyle = `rgba(251,191,36,${(0.06 + bass * 0.08).toFixed(3)})`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(W * 0.75, H * 0.42, minDim * (0.24 + g * 0.11 + beatPulse * 0.03), phase * 0.4 + g, phase * 0.4 + g + Math.PI * 1.4);
+        ctx.stroke();
+      }
+      // Rising glowing ember sparks spawned on beats
+      for (const e of embers) {
+        ctx.fillStyle = `rgba(251,191,36,${(e.life * 0.75).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(e.x * W, e.y * H, e.sz * e.life, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      drawAudioWave([245, 158, 11], [234, 88, 12], musicActive, 0.96, 1.05);
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+
+    // ------------------------------------------------------------------ 10. GRAPHITE (Studio Mirrored Needles)
+    if (theme === 'graphite') {
+      const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+      bgGrad.addColorStop(0, '#14161a');
+      bgGrad.addColorStop(1, '#1b1e24');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      drawOrb(W * 0.74, H * 0.30, minDim * (0.60 + bass * 0.24), [203, 213, 225], 0.09 + bass * 0.09);
+      if (musicActive > 0.025) {
+        // Ultra-clean monochrome studio precision needles mirrored across a horizon line
+        const midY = H * 0.84;
+        const maxH = H * (0.14 + beatPulse * 0.06);
+        const bw = W / BANDS;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.14 * musicActive).toFixed(3)})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, midY);
+        ctx.lineTo(W, midY);
+        ctx.stroke();
+
+        for (let i = 0; i < BANDS; i++) {
+          const h = Math.max(1.5, smoothBands[i] * maxH * musicActive);
+          const x = (i + 0.5) * bw;
+          ctx.fillStyle = `rgba(226,232,240,${(0.62 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x - 1.2, midY - h, 2.4, h);
+          ctx.fillStyle = `rgba(148,163,184,${(0.24 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x - 1.2, midY + 1, 2.4, h * 0.48);
+          ctx.fillStyle = `rgba(255,255,255,${(0.88 * musicActive).toFixed(3)})`;
+          ctx.fillRect(x - 2, midY - peakBands[i] * maxH * musicActive - 2, 4, 1.5);
+        }
+      }
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+
+    // ------------------------------------------------------------------ 11. DEFAULT (Living Aurora + Beat Halo)
     const bgGrad = ctx.createLinearGradient(0, 0, W, H);
     bgGrad.addColorStop(0, '#05070c');
     bgGrad.addColorStop(1, '#070a12');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Additive aurora / beat-reactive nebula orbs
     ctx.globalCompositeOperation = 'lighter';
 
-    // Orb 1: Primary album color behind media card (right-top), pumps with bass & beats
     const o1x = W * (0.74 + Math.sin(phase * 0.72) * 0.11);
     const o1y = H * (0.32 + Math.cos(phase * 0.58) * 0.14);
     const o1r = minDim * (0.68 + bass * 0.34 + beatPulse * 0.36);
     const o1a = 0.20 + bass * 0.20 + beatPulse * 0.22;
     drawOrb(o1x, o1y, o1r, c0, o1a);
 
-    // Orb 2: Secondary color behind clock & weather (left), blooms with vocals/mids
     const o2x = W * (0.20 + Math.cos(phase * 0.52 + 1.1) * 0.12);
     const o2y = H * (0.44 + Math.sin(phase * 0.64 + 0.5) * 0.18);
     const o2r = minDim * (0.62 + mid * 0.32 + beatPulse * 0.18);
     const o2a = 0.15 + mid * 0.19 + beatPulse * 0.10;
     drawOrb(o2x, o2y, o2r, c1, o2a);
 
-    // Orb 3: Accent color gliding across bottom/center, shimmers with treble & energy
     const o3x = W * (0.50 + Math.sin(phase * 0.46 + 2.4) * 0.22);
     const o3y = H * (0.86 + Math.cos(phase * 0.78) * 0.10);
     const o3r = minDim * (0.56 + high * 0.32 + beatPulse * 0.22);
     const o3a = 0.13 + high * 0.18 + beatPulse * 0.14;
     drawOrb(o3x, o3y, o3r, c2, o3a);
 
-    // Orb 4: Crisp rhythmic beat flash halo when kick/bass hits
     if (beatPulse > 0.08) {
       const bx = W * (0.62 + Math.cos(beatSpin) * 0.16);
       const by = H * (0.46 + Math.sin(beatSpin) * 0.14);
       drawOrb(bx, by, minDim * (0.32 + beatPulse * 0.45), c0, beatPulse * 0.24);
     }
 
-    // Bottom liquid FFT soundwave ribbon when music is playing
     drawAudioWave(c0, c1, musicActive);
-
     raf = requestAnimationFrame(frame);
   }
 

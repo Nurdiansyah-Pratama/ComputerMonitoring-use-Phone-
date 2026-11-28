@@ -64,7 +64,6 @@ body::before {
   z-index: 0;
   pointer-events: none;
 }
-body[data-theme="amoled"] #liveBg,
 body.night #liveBg { display: none; }
 
 button { font: inherit; color: inherit; background: none; border: 0; }
