@@ -3,20 +3,25 @@
 import { W } from '../registry.js';
 import { api, bridge, h, haptic, icon, pushWeatherNotif, store, toast } from '../main.js';
 
-let omniTtsEnabled = store.get('omniTts', true) !== false;
+let omniTtsEnabled = null;
 let activeQuickSession = 0;
 let quickHudEl = null;
 
-export function isOmniTtsOn() { return omniTtsEnabled; }
+export function isOmniTtsOn() {
+  if (omniTtsEnabled === null) {
+    try { omniTtsEnabled = store.get('omniTts', true) !== false; } catch (_) { omniTtsEnabled = true; }
+  }
+  return omniTtsEnabled;
+}
 export function setOmniTts(on) {
   omniTtsEnabled = !!on;
-  store.set('omniTts', omniTtsEnabled);
+  try { store.set('omniTts', omniTtsEnabled); } catch (_) {}
   if (!omniTtsEnabled) stopPhoneSpeak();
   window.dispatchEvent(new CustomEvent('phonebox-omni-tts', { detail: omniTtsEnabled }));
 }
 
 export function speakOnPhone(text, lang = 'id-ID') {
-  if (!omniTtsEnabled || !text) return;
+  if (!isOmniTtsOn() || !text) return;
   const clean = String(text)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/[`*_#>~[\]]/g, ' ')
@@ -64,7 +69,7 @@ export async function sendToOmni(prompt, { lang = 'id-ID', notify = true } = {})
         ttlMs: 18_000,
       });
     }
-    if (omniTtsEnabled) speakOnPhone(reply, lang);
+    if (isOmniTtsOn()) speakOnPhone(reply, lang);
     window.dispatchEvent(new CustomEvent('phonebox-omni-history', { detail: res.history || null }));
     return res;
   }
@@ -94,8 +99,9 @@ function ensureQuickHud() {
   const subEl = h('div', 'oh-sub', '');
 
   const syncTtsBtn = () => {
-    ttsBtn.replaceChildren(icon(omniTtsEnabled ? 'volume-2' : 'volume-x'), omniTtsEnabled ? 'Suara' : 'Teks');
-    ttsBtn.classList.toggle('on', omniTtsEnabled);
+    const on = isOmniTtsOn();
+    ttsBtn.replaceChildren(icon(on ? 'volume-2' : 'volume-x'), on ? 'Suara' : 'Teks');
+    ttsBtn.classList.toggle('on', on);
   };
   syncTtsBtn();
   window.addEventListener('phonebox-omni-tts', syncTtsBtn);
@@ -103,8 +109,9 @@ function ensureQuickHud() {
   ttsBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     haptic();
-    setOmniTts(!omniTtsEnabled);
-    toast(omniTtsEnabled ? 'Omni: Suara TTS + Teks' : 'Omni: Teks & Notifikasi saja', 'ok', 'Omni Voice', 2);
+    const next = !isOmniTtsOn();
+    setOmniTts(next);
+    toast(next ? 'Omni: Suara TTS + Teks' : 'Omni: Teks & Notifikasi saja', 'ok', 'Omni Voice', 2);
   });
   closeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -220,8 +227,9 @@ W.omni = {
     let lastStatusAt = 0;
 
     const syncTtsUi = () => {
-      ttsToggle.replaceChildren(icon(omniTtsEnabled ? 'volume-2' : 'volume-x'), omniTtsEnabled ? 'TTS Aktif' : 'Teks Saja');
-      ttsToggle.classList.toggle('on', omniTtsEnabled);
+      const on = isOmniTtsOn();
+      ttsToggle.replaceChildren(icon(on ? 'volume-2' : 'volume-x'), on ? 'TTS Aktif' : 'Teks Saja');
+      ttsToggle.classList.toggle('on', on);
     };
     syncTtsUi();
     const onTtsEvt = () => syncTtsUi();
@@ -229,8 +237,9 @@ W.omni = {
 
     ttsToggle.addEventListener('click', () => {
       haptic();
-      setOmniTts(!omniTtsEnabled);
-      toast(omniTtsEnabled ? 'Balasan Omni dibacakan suara (TTS)' : 'Mode senyap: Teks + Notifikasi saja', 'ok', titleText, 3);
+      const next = !isOmniTtsOn();
+      setOmniTts(next);
+      toast(next ? 'Balasan Omni dibacakan suara (TTS)' : 'Mode senyap: Teks + Notifikasi saja', 'ok', titleText, 3);
     });
 
     clearBtn.addEventListener('click', async () => {
