@@ -17,8 +17,8 @@ android {
         applicationId = "net.oxog.phonebox.deskpanel"
         minSdk = 21 // Android 5.0; see CONTRIBUTING.md before changing it
         targetSdk = 35
-        versionCode = 57
-        versionName = "0.9.25-wifi11"
+        versionCode = 58
+        versionName = "0.9.25-wifi12"
     }
 
     signingConfigs {

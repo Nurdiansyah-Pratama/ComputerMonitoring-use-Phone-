@@ -25,7 +25,9 @@ public sealed class MainWindow : Form
     private readonly Label _statusLabel;
     private readonly ComboBox _themeBox;
     private bool _syncingTheme;
-    private readonly WebView2 _web;
+    private readonly Panel _content;
+    private WebView2? _web;
+    private bool _initializingWeb;
 
     private static readonly (string Id, string Label)[] ThemeChoices =
     [
@@ -157,8 +159,8 @@ public sealed class MainWindow : Form
         _topBar.Controls.Add(rightFlow);
         _topBar.Controls.Add(leftFlow);
 
-        // Main content container (WebView2 + fallback/loading label)
-        var content = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(11, 15, 23) };
+        // Main content container (WebView2 is created on demand and disposed when hidden to Tray for 0 MB background RAM)
+        _content = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(11, 15, 23) };
         _loadingLabel = new Label
         {
             Text = "Memuat PhoneBox Editor...",
@@ -167,19 +169,12 @@ public sealed class MainWindow : Form
             Font = new Font("Segoe UI", 11f),
             ForeColor = Color.FromArgb(148, 163, 184),
         };
-        _web = new WebView2
-        {
-            Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(11, 15, 23),
-            Visible = false,
-        };
-        content.Controls.Add(_web);
-        content.Controls.Add(_loadingLabel);
+        _content.Controls.Add(_loadingLabel);
 
-        Controls.Add(content);
+        Controls.Add(_content);
         Controls.Add(_topBar);
 
-        _pollTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+        _pollTimer = new System.Windows.Forms.Timer { Interval = 3500 };
         _pollTimer.Tick += async (_, _) => await RefreshConnectionStatusAsync();
 
         HandleCreated += (_, _) => ApplyDarkTitleBar(Handle);
@@ -194,7 +189,7 @@ public sealed class MainWindow : Form
             if (!AllowClose && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
-                Hide();
+                HideAndReleaseMemory();
             }
         };
     }
@@ -220,7 +215,7 @@ public sealed class MainWindow : Form
         return btn;
     }
 
-    public void BringToFrontAndShow()
+    public async void BringToFrontAndShow()
     {
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -228,31 +223,82 @@ public sealed class MainWindow : Form
         BringToFront();
         TopMost = true;
         TopMost = false;
+        _pollTimer.Start();
+        await InitializeWebViewAsync();
+        await RefreshConnectionStatusAsync();
+    }
+
+    private void HideAndReleaseMemory()
+    {
+        _pollTimer.Stop();
+        Hide();
+        DisposeWebView();
+        // Release managed + native working set quietly in the background
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, false);
+                GC.WaitForPendingFinalizers();
+                TrimWorkingSet();
+            }
+            catch { }
+        });
+    }
+
+    private void DisposeWebView()
+    {
+        _webReady = false;
+        if (_web is null) return;
+        try
+        {
+            _content.Controls.Remove(_web);
+            _web.Dispose();
+        }
+        catch { }
+        _web = null;
+        _loadingLabel.Text = "Memuat PhoneBox Editor...";
+        _loadingLabel.Visible = true;
     }
 
     private async Task InitializeWebViewAsync()
     {
-        if (_webReady) return;
-        // Wait briefly until the local HTTP server answers on 127.0.0.1:8765
-        for (var i = 0; i < 20; i++)
-        {
-            try
-            {
-                using var r = await _http.GetAsync(_settingsUrl + "/api/info");
-                if (r.IsSuccessStatusCode) break;
-            }
-            catch { }
-            await Task.Delay(250);
-        }
-
+        if (_webReady || _initializingWeb || IsDisposed || !Visible) return;
+        _initializingWeb = true;
         try
         {
+            if (_web is null)
+            {
+                _web = new WebView2
+                {
+                    Dock = DockStyle.Fill,
+                    DefaultBackgroundColor = Color.FromArgb(11, 15, 23),
+                    Visible = false,
+                };
+                _content.Controls.Add(_web);
+                _web.BringToFront();
+            }
+            // Wait briefly until the local HTTP server answers on 127.0.0.1:8765
+            for (var i = 0; i < 20; i++)
+            {
+                try
+                {
+                    using var r = await _http.GetAsync(_settingsUrl + "/api/info");
+                    if (r.IsSuccessStatusCode) break;
+                }
+                catch { }
+                await Task.Delay(250);
+            }
+            if (IsDisposed || !Visible || _web is null) return;
+
             var userData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "PhoneBox", "webview2");
             Directory.CreateDirectory(userData);
             var env = await CoreWebView2Environment.CreateAsync(null, userData);
+            if (IsDisposed || !Visible || _web is null) return;
             await _web.EnsureCoreWebView2Async(env);
+            if (IsDisposed || !Visible || _web?.CoreWebView2 is null) return;
             _web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
             _web.CoreWebView2.Settings.AreDevToolsEnabled = true;
             _web.CoreWebView2.Settings.IsStatusBarEnabled = false;
@@ -279,6 +325,10 @@ public sealed class MainWindow : Form
                 try { Process.Start(new ProcessStartInfo(_settingsUrl) { UseShellExecute = true }); } catch { }
             };
         }
+        finally
+        {
+            _initializingWeb = false;
+        }
     }
 
     private async Task ApplySelectedThemeAsync()
@@ -288,7 +338,7 @@ public sealed class MainWindow : Form
         try
         {
             using var resp = await _http.PostAsync($"{_settingsUrl}/api/theme?theme={Uri.EscapeDataString(id)}", null);
-            if (resp.IsSuccessStatusCode && _webReady && _web.CoreWebView2 is not null)
+            if (resp.IsSuccessStatusCode && _webReady && _web?.CoreWebView2 is not null)
             {
                 if (_currentPath.StartsWith("/panel", StringComparison.OrdinalIgnoreCase))
                     await _web.CoreWebView2.ExecuteScriptAsync($"document.body.dataset.theme = {JsonSerializer.Serialize(id)};");
@@ -327,7 +377,7 @@ public sealed class MainWindow : Form
     private void NavigateTo(string path)
     {
         _currentPath = path;
-        if (_webReady && _web.CoreWebView2 is not null)
+        if (_webReady && _web?.CoreWebView2 is not null)
         {
             _web.CoreWebView2.Navigate(_settingsUrl + path);
         }
@@ -530,10 +580,20 @@ public sealed class MainWindow : Form
         {
             _pollTimer.Stop();
             _pollTimer.Dispose();
+            DisposeWebView();
             _http.Dispose();
         }
         base.Dispose(disposing);
     }
+
+    private static void TrimWorkingSet()
+    {
+        if (NativeRustCore.TrimWorkingSet()) return;
+        try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1); } catch { }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(nint hProcess, nint dwMinimumWorkingSetSize, nint dwMaximumWorkingSetSize);
 
     private static void ApplyDarkTitleBar(nint hwnd)
     {

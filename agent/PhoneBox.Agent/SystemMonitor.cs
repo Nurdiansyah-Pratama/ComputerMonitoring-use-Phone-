@@ -54,7 +54,24 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
         {
             await Task.Delay(1000, ct);
 
-            var (idle1, total1) = CpuTimes();
+            long idle1, total1;
+            double memUsed, memTotal;
+            long uptimeSec;
+            if (NativeRustCore.TryReadSystemMetrics(out var rm) && rm.MemTotalBytes > 0)
+            {
+                idle1 = (long)rm.IdleTicks;
+                total1 = (long)rm.TotalTicks;
+                memUsed = rm.MemUsedBytes;
+                memTotal = rm.MemTotalBytes;
+                uptimeSec = (long)rm.UptimeSec;
+            }
+            else
+            {
+                (idle1, total1) = CpuTimes();
+                (memUsed, memTotal) = Memory();
+                uptimeSec = Environment.TickCount64 / 1000;
+            }
+
             var total = total1 - total0;
             double? cpu = total > 0 ? Math.Clamp(100.0 * (total - (idle1 - idle0)) / total, 0, 100) : null;
             (idle0, total0) = (idle1, total1);
@@ -65,9 +82,11 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
             var (down, up) = NetworkRates(net0, net1, secs);
             (net0, t0) = (net1, t1);
 
-            if (tick++ % 15 == 0) _disks = ReadDisks();
+            if (tick % 15 == 0) _disks = ReadDisks();
+            // Gentle periodic working-set trim via Rust Core so background tray RAM stays low
+            if (tick > 0 && tick % 90 == 0) NativeRustCore.TrimWorkingSet();
+            tick++;
 
-            var (memUsed, memTotal) = Memory();
             const double Gb = 1024d * 1024 * 1024;
             var gpus = Gpus.Compose(_nvidia, _lhmGpus, _osGpus);
 
@@ -81,7 +100,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
                 NetDownBps: Math.Round(down),
                 NetUpBps: Math.Round(up),
                 Disks: _disks,
-                UptimeSec: Environment.TickCount64 / 1000,
+                UptimeSec: uptimeSec,
                 Gpus: gpus);
         }
     }

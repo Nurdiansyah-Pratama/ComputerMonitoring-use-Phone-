@@ -8,6 +8,7 @@
     <TargetFrameworks Condition="'$(OS)' != 'Windows_NT'">net10.0</TargetFrameworks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>PhoneBoxAgent</AssemblyName>
     <RootNamespace>PhoneBox.Agent</RootNamespace>
     <Product>PhoneBox</Product>
@@ -15,6 +16,10 @@
     <Description>PhoneBox desktop agent: feeds the PhoneBox Android desk panel over USB or Wi-Fi.</Description>
     <Version>0.9.25</Version>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Low-memory Workstation GC tuning: avoids multi-heap Server GC bloat on desktop/laptop -->
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <GCConserveMemory>9</GCConserveMemory>
   </PropertyGroup>
 
   <PropertyGroup Condition="$(TargetFramework.Contains('-windows'))">
@@ -53,6 +58,12 @@
   <ItemGroup>
     <!-- every release zip: it bundles the .NET runtime (and NAudio on Windows) -->
     <None Update="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Zero-GC Native Rust Core DLL (bundled into single-file PhoneBoxAgent.exe on Windows) -->
+    <Content Include="..\rust-core\target\release\phonebox_native.dll"
+             Condition="'$(OS)' == 'Windows_NT' and Exists('..\rust-core\target\release\phonebox_native.dll')"
+             Link="phonebox_native.dll"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,25 @@
+[package]
+name = "phonebox_native"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight zero-GC Native Rust Core DLL for PhoneBox Agent (FFT, Win32 process/system metrics, working-set trimmer)"
+
+[lib]
+name = "phonebox_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

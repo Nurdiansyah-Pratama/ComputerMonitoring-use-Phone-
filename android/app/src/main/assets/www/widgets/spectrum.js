@@ -159,7 +159,7 @@ W.spectrum = {
 
     const resize = () => {
       if (!box.isConnected) return ro.disconnect();
-      dpr = window.devicePixelRatio || 1;
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       W2 = Math.max(1, Math.round(wrap.clientWidth * dpr));
       H2 = Math.max(1, Math.round(wrap.clientHeight * dpr));
       canvas.width = W2; canvas.height = H2;
@@ -296,10 +296,17 @@ W.spectrum = {
       }
     };
 
+    let lastDraw = 0;
     const step = (ts) => {
       raf = 0;
       if (!box.isConnected) return;
-      if (!shows(me)) { level.fill(0); peak.fill(0); target.fill(0); last = 0; draw(); return; }
+      if (!shows(me)) { level.fill(0); peak.fill(0); target.fill(0); last = 0; lastDraw = 0; draw(); return; }
+      // Cap widget rendering to ~30 FPS to match 30 FPS FFT data and keep mobile GPU/CPU cool
+      if (lastDraw && ts - lastDraw < 30) {
+        raf = requestAnimationFrame(step);
+        return;
+      }
+      lastDraw = ts;
       const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0;
       last = ts;
       let moving = false;

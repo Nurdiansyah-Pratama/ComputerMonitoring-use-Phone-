@@ -20,6 +20,7 @@ android/.kotlin/
 
 # Build output
 dist/
+agent/rust-core/target/
 
 # Local tooling / personal data
 .temp_files/

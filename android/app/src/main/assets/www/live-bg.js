@@ -106,9 +106,39 @@ export function initLiveBackground() {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  let W = 0, H = 0, raf = 0, paused = false;
+  let W = 0, H = 0, raf = 0, wakeTimer = 0, paused = false;
   let lastT = performance.now();
   let phase = 0;
+  let paletteDirty = true;
+  const STATIC_IDLE_THEMES = new Set(['amoled', 'nothing', 'nothing-light', 'industrial', 'graphite']);
+
+  function wake() {
+    if (paused) return;
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
+    if (!raf) {
+      lastT = performance.now();
+      raf = requestAnimationFrame(frame);
+    }
+  }
+
+  function scheduleNext(theme, musicActive) {
+    if (paused || document.body.classList.contains('night')) return;
+    const active = musicActive > 0.025 || beatPulse > 0.02 || beatRings.length > 0 || embers.length > 0 || paletteDirty;
+    if (active) {
+      wakeTimer = setTimeout(() => {
+        wakeTimer = 0;
+        if (!paused && !raf) raf = requestAnimationFrame(frame);
+      }, 32);
+      return;
+    }
+    if (STATIC_IDLE_THEMES.has(theme)) {
+      return;
+    }
+    wakeTimer = setTimeout(() => {
+      wakeTimer = 0;
+      if (!paused && !raf) raf = requestAnimationFrame(frame);
+    }, 165);
+  }
 
   let targetPalette = DEFAULT_PALETTE.map((c) => [...c]);
   const curPalette = DEFAULT_PALETTE.map((c) => [...c]);
@@ -150,6 +180,8 @@ export function initLiveBackground() {
       const base = parseCssAmbient();
       targetPalette = [base, hslShift(base, 48), hslShift(base, -55)];
     }
+    paletteDirty = true;
+    wake();
   }
 
   window.addEventListener('phonebox-palette', (e) => applyPalette(e.detail));
@@ -210,34 +242,43 @@ export function initLiveBackground() {
   }
 
   window.addEventListener('phonebox-spectrum', (e) => {
-    if (e.detail && Array.isArray(e.detail.b)) ingestSpectrum(e.detail.b);
+    if (e.detail && Array.isArray(e.detail.b)) {
+      ingestSpectrum(e.detail.b);
+      if (energy > 0.015 || beatPulse > 0.02) wake();
+    }
   });
 
-  // Keep agent WASAPI audio spectrum alive while panel is active (not in night mode / paused)
+  // Keep agent WASAPI audio spectrum alive ONLY while media is playing (0% idle CPU on laptop & phone)
   async function keepSpectrumAlive() {
     const isNight = document.body.classList.contains('night');
-    if (!paused && !isNight) {
-      const mediaPlaying = !!D.state?.media?.playing;
-      const stream = streaming();
-      const interval = stream ? (mediaPlaying ? 2200 : 3800) : (mediaPlaying ? 65 : 1500);
+    const mediaPlaying = !!D.state?.media?.playing;
+    const stream = streaming();
+    if (!paused && !isNight && mediaPlaying) {
+      const interval = stream ? 3400 : 120;
       if (Date.now() - lastSpecKeep >= interval) {
         lastSpecKeep = Date.now();
         try {
           const r = await api('/spectrum?ambient=true', 'GET', 1500);
-          if (!stream && r && Array.isArray(r.b)) ingestSpectrum(r.b);
+          if (!stream && r && Array.isArray(r.b)) {
+            ingestSpectrum(r.b);
+            if (energy > 0.015) wake();
+          }
         } catch (_) {}
       }
+      setTimeout(keepSpectrumAlive, stream ? 1000 : 120);
+      return;
     }
-    setTimeout(keepSpectrumAlive, streaming() ? 400 : 80);
+    setTimeout(keepSpectrumAlive, 2000);
   }
-  setTimeout(keepSpectrumAlive, 700);
+  setTimeout(keepSpectrumAlive, 1200);
 
   function resize() {
-    const scale = 0.5;
-    W = Math.max(160, Math.round(window.innerWidth * scale));
-    H = Math.max(90, Math.round(window.innerHeight * scale));
+    const scale = 0.35;
+    W = Math.min(520, Math.max(160, Math.round(window.innerWidth * scale)));
+    H = Math.min(280, Math.max(90, Math.round(window.innerHeight * scale)));
     canvas.width = W;
     canvas.height = H;
+    wake();
   }
   window.addEventListener('resize', resize);
   resize();
@@ -340,11 +381,10 @@ export function initLiveBackground() {
     if (paused) return;
     if (document.body.classList.contains('night')) {
       ctx.clearRect(0, 0, W, H);
-      raf = requestAnimationFrame(frame);
       return;
     }
 
-    const dt = Math.min(0.08, Math.max(0.004, (now - lastT) / 1000));
+    const dt = Math.min(0.18, Math.max(0.004, (now - lastT) / 1000));
     lastT = now;
 
     // Decay audio metrics smoothly when silent or between frames
@@ -385,11 +425,14 @@ export function initLiveBackground() {
 
     // Smoothly cross-fade palette toward current song cover / theme
     const colLerp = Math.min(1, dt * 1.9);
+    let maxColDiff = 0;
     for (let i = 0; i < 3; i++) {
       for (let k = 0; k < 3; k++) {
         curPalette[i][k] = lerp(curPalette[i][k], targetPalette[i][k], colLerp);
+        maxColDiff = Math.max(maxColDiff, Math.abs(curPalette[i][k] - targetPalette[i][k]));
       }
     }
+    paletteDirty = maxColDiff > 1.2;
 
     const speed = 0.22 + energy * 0.95 + beatPulse * 0.65;
     phase += dt * speed;
@@ -421,7 +464,7 @@ export function initLiveBackground() {
           ctx.fillRect(x, py, w, 1.5);
         }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -491,7 +534,7 @@ export function initLiveBackground() {
           }
         }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -553,7 +596,7 @@ export function initLiveBackground() {
           }
         }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -628,7 +671,7 @@ export function initLiveBackground() {
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -659,7 +702,7 @@ export function initLiveBackground() {
         drawSilkHarmonicWave(m1, 0.92, 3.0, 1.4, 0.30, musicActive);
         drawSilkHarmonicWave(m2, 0.72, 4.0, 2.8, 0.28, musicActive);
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -715,7 +758,7 @@ export function initLiveBackground() {
         ctx.lineWidth = 1.8;
         ctx.stroke();
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -762,7 +805,7 @@ export function initLiveBackground() {
           ctx.stroke();
         }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -794,7 +837,7 @@ export function initLiveBackground() {
       drawOrb(W * 0.72, H * 0.30, minDim * (0.70 + bass * 0.32), [59, 130, 246], 0.22 + bass * 0.18);
       drawOrb(W * 0.22, H * 0.65, minDim * (0.62 + mid * 0.28), [129, 140, 248], 0.16 + mid * 0.16);
       drawAudioWave([56, 189, 248], [129, 140, 248], musicActive, 0.96, 1.15);
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -826,7 +869,7 @@ export function initLiveBackground() {
         ctx.fill();
       }
       drawAudioWave([245, 158, 11], [234, 88, 12], musicActive, 0.96, 1.05);
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -862,7 +905,7 @@ export function initLiveBackground() {
           ctx.fillRect(x - 2, midY - peakBands[i] * maxH * musicActive - 2, 4, 1.5);
         }
       }
-      raf = requestAnimationFrame(frame);
+      scheduleNext(theme, musicActive);
       return;
     }
 
@@ -900,17 +943,19 @@ export function initLiveBackground() {
     }
 
     drawAudioWave(c0, c1, musicActive);
-    raf = requestAnimationFrame(frame);
+    scheduleNext(theme, musicActive);
   }
 
   window.addEventListener('phonebox-app-pause', (e) => {
     paused = !!e.detail;
-    if (!paused && !raf) {
-      lastT = performance.now();
-      raf = requestAnimationFrame(frame);
-    }
+    if (paused && wakeTimer) { clearTimeout(wakeTimer); wakeTimer = 0; }
+    if (!paused) wake();
   });
 
+  // Wake immediately whenever the user switches theme or exits night mode
+  const bodyObs = new MutationObserver(() => wake());
+  bodyObs.observe(document.body, { attributes: true, attributeFilter: ['data-theme', 'class'] });
+
   applyPalette(null);
-  raf = requestAnimationFrame(frame);
+  wake();
 }

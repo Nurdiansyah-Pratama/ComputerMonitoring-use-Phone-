@@ -58,15 +58,33 @@ public sealed class SpectrumAnalyzer(ConfigStore config, ILogger<SpectrumAnalyze
         return true;
     }
 
+    private static readonly int[] SilentFrame = new int[Bands];
+
     /// <summary>
     /// The band levels (0–100) of the last <see cref="FftSize"/> mono samples: Hann window, FFT, the loudest bin in each
     /// of <see cref="Bands"/> log-spaced bands from 40 Hz to 16 kHz, in dB with a treble lift, mapped to 0–100.
     /// </summary>
-    internal static int[] Analyze(ReadOnlySpan<float> samples, int sampleRate)
+    internal static int[] Analyze(ReadOnlySpan<float> samples, int sampleRate, double[]? reBuf = null, double[]? imBuf = null)
     {
         if (samples.Length != FftSize) throw new ArgumentException($"needs {FftSize} samples", nameof(samples));
-        var re = new double[FftSize];
-        var im = new double[FftSize];
+        if (NativeRustCore.IsAvailable)
+        {
+            var rustBands = new int[Bands];
+            if (NativeRustCore.TryAnalyzeSpectrum(samples, sampleRate, rustBands, out var silent))
+                return silent ? SilentFrame : rustBands;
+        }
+        float maxAbs = 0;
+        for (var i = 0; i < FftSize; i++)
+        {
+            var a = MathF.Abs(samples[i]);
+            if (a > maxAbs) maxAbs = a;
+        }
+        // Fast-path silence gate: avoid 2048-point FFT + allocations when system audio is silent
+        if (maxAbs < 1e-5f) return SilentFrame;
+
+        var re = reBuf is { Length: FftSize } ? reBuf : new double[FftSize];
+        var im = imBuf is { Length: FftSize } ? imBuf : new double[FftSize];
+        Array.Clear(im);
         for (var i = 0; i < FftSize; i++)
         {
             var sample = samples[i];
@@ -177,6 +195,8 @@ public sealed class SpectrumAnalyzer(ConfigStore config, ILogger<SpectrumAnalyze
     private readonly Lock _gate = new();
     private readonly float[] _ring = new float[FftSize * 2];
     private readonly float[] _last = new float[FftSize];
+    private readonly double[] _fftRe = new double[FftSize];
+    private readonly double[] _fftIm = new double[FftSize];
     private int _ringPos;
     private long _lastAudio;
     private int _ticking, _tickCount;
@@ -325,13 +345,13 @@ public sealed class SpectrumAnalyzer(ConfigStore config, ILogger<SpectrumAnalyze
             // headphones), or the bars would sit flat while the new device plays
             if (everySecond && DefaultOutputId() is { } id && id != _deviceId) { Stop("default output changed"); Start(); return; }
             // WASAPI loopback delivers nothing while the computer is silent: show silence instead of the last sound
-            if (Now - Interlocked.Read(ref _lastAudio) > 250) { _frame = new int[Bands]; return; }
+            if (Now - Interlocked.Read(ref _lastAudio) > 250) { _frame = SilentFrame; return; }
             lock (_ring)
             {
                 var start = (_ringPos - FftSize + _ring.Length) % _ring.Length;
                 for (var i = 0; i < FftSize; i++) _last[i] = _ring[(start + i) % _ring.Length];
             }
-            _frame = Analyze(_last, _sampleRate);
+            _frame = Analyze(_last, _sampleRate, _fftRe, _fftIm);
         }
         catch (Exception ex) { log.LogDebug("spectrum: {Msg}", ex.Message); }
         finally { Interlocked.Exchange(ref _ticking, 0); }

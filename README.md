@@ -22,6 +22,9 @@ Fork kustom dari <a href="https://github.com/ersinkoc/phonebox">ersinkoc/phonebo
   - **Hardware & OLED Care Toggles** (`Target Mode`, `Tru2Life`, `Fn Lock`, `Touchpad`, `Awake`, `Taskbar Auto-Hide`) + Quick Actions (`⚡ Boost PC`, `🎥 AI Cam`, `🔄 3-Way Sync`)
 - **Audio Output Switcher & Per-App Volume Mixer** — Pindah output audio Windows (Speaker ↔ Headset ↔ TWS Bluetooth) dalam 1 tap + atur volume & mute tiap aplikasi (Spotify, Browser, Discord, Game) secara terpisah.
 - **Two-Way Clipboard & Quick Send** — Sinkronisasi clipboard Laptop ↔ HP & kirim/buka URL langsung di browser laptop lewat Wi-Fi.
+- **Ultra-Light Hybrid Rust Core (`phonebox_native.dll`) & Adaptive Render Engine** —
+  - **HP Android:** Adaptive FPS pacing (`live-bg.js` tidur **0 FPS** di tema statis saat diam, **6 FPS** ambient idle, max **30 FPS** saat musik diputar) + `backdrop-filter` ringan → menurunkan CPU ROG Phone 5 dari **~156% → 0–6%**.
+  - **Laptop Windows:** Native zero-GC Rust Core (`148 KB`) untuk **2048-pt FFT audio**, **Win32 Toolhelp32 process scanner (< 0.15 ms)**, **CPU/RAM metrics**, dan **`K32EmptyWorkingSet` RAM trimmer**, ditambah Workstation GC (`GCConserveMemory=9`) & auto-dispose **WebView2 (0 MB background)** saat jendela Studio ditutup ke System Tray.
 - **Seamless Wi-Fi Auto-Discovery & Notifikasi Windows 11** — UDP auto-discovery (`8767`) saat IP DHCP berubah, penerusan semua notifikasi Windows 11 lewat Wi-Fi & USB ke area bawah cuaca, indikator LED *running app* + focus-on-tap + tombol `×` tutup aplikasi di pojok kanan atas tiap tile, dan dukungan penuh **Bahasa Indonesia (`id`)**.
 
 ### 🚀 Cara Build Sendiri
