@@ -14,12 +14,12 @@ Fork kustom dari <a href="https://github.com/ersinkoc/phonebox">ersinkoc/phonebo
   - **MacBook Glass** (macOS Liquid Glass blur dalam + specular rim + fluid mesh wallpaper)
   - **Industrial** (CNC anodized gunmetal ala Teenage Engineering/Braun + 4 corner rivets + Safety Orange)
   - **Retro CRT** (terminal phosphor hijau klasik + osiloskop audio)
-- **MyASUS Laptop Hardware Control (Tanpa Admin)** — Atur langsung dari HP via Win32 & `\\.\ATKACPI`:
-  - **Display Refresh Rate** (`60 Hz / 120 Hz` fixed + tombol opt-in `Auto` / Adaptive)
-  - **Screen Brightness Slider** (0–100% via WMI)
-  - **Keyboard Backlight** (`Off / Low / Med / Max`)
-  - **ASUS Fan Profile** (`Whisper / Standard / Performance`)
-  - **Battery Health Charging** (`60% / 80% / 100%`)
+- **Omni Voice Assistant (Suara HP → Eksekusi PC + TTS)** — Bicara langsung lewat mic HP (tombol Quick Mic di bar bawah atau halaman `Omni Voice`), diteruskan ke **Omni Assistant** (`127.0.0.1:38421`) di laptop untuk mengeksekusi aksi, lalu dibacakan balik lewat Android native TTS (`id-ID`) dengan toggle `🔊 Suara TTS / 🔕 Teks Saja`.
+- **G-Helper Omni Edition & MyASUS 3-Way Live Sync (`PhoneBox ↔ Omni ↔ G-Helper`)** — Kontrol penuh laptop ASUS dari HP yang tersinkron real-time 3 arah (tanpa loop) dengan Omni Assistant (`38421`) & G-Helper Omni Edition (`38422`):
+  - **Fan Profile** (`Silent / Balanced / Turbo`), **Refresh Rate** (`60 / 120 Hz` + opt-in `Auto`), **Battery Charge Limit** (`60% / 80% / 100%`)
+  - **Screen Brightness Slider** (0–100% via WMI) & **Keyboard Backlight** (`Off / Low / Med / Max`)
+  - **ASUS Splendid Visual Mode** (`Normal / Vivid / EyeCare / Read`) & **OLED Flicker-Free Dimming** (`50–100%`)
+  - **Hardware & OLED Care Toggles** (`Target Mode`, `Tru2Life`, `Fn Lock`, `Touchpad`, `Awake`, `Taskbar Auto-Hide`) + Quick Actions (`⚡ Boost PC`, `🎥 AI Cam`, `🔄 3-Way Sync`)
 - **Audio Output Switcher & Per-App Volume Mixer** — Pindah output audio Windows (Speaker ↔ Headset ↔ TWS Bluetooth) dalam 1 tap + atur volume & mute tiap aplikasi (Spotify, Browser, Discord, Game) secara terpisah.
 - **Two-Way Clipboard & Quick Send** — Sinkronisasi clipboard Laptop ↔ HP & kirim/buka URL langsung di browser laptop lewat Wi-Fi.
 - **Seamless Wi-Fi Auto-Discovery & Notifikasi Windows 11** — UDP auto-discovery (`8767`) saat IP DHCP berubah, penerusan semua notifikasi Windows 11 lewat Wi-Fi & USB ke area bawah cuaca, indikator LED *running app* + focus-on-tap + tombol `×` tutup aplikasi di pojok kanan atas tiap tile, dan dukungan penuh **Bahasa Indonesia (`id`)**.

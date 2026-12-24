@@ -97,6 +97,7 @@ builder.Services.AddSingleton<Dictation>();
 builder.Services.AddSingleton<SpectrumAnalyzer>();
 builder.Services.AddSingleton<AudioMixer>();
 builder.Services.AddSingleton<OmniBridge>();
+builder.Services.AddSingleton<GHelperSyncBridge>();
 builder.Services.AddSingleton(sp => new AsusControl(configDir, sp.GetRequiredService<ILogger<AsusControl>>()));
 AddMonitor<SystemMonitor>(builder.Services);
 AddMonitor<MediaMonitor>(builder.Services);
@@ -528,24 +529,28 @@ app.MapGet("/api/catalog", () => Results.Text($"{{\"cols\":{Catalog.Cols},\"rows
 app.MapGet("/api/push", (PushStore push) => Results.Json(new { version = push.Version, items = push.Snapshot() }));
 app.MapGet("/api/notifications", (WindowsNotificationMonitor winNotifs) => Results.Json(new { items = winNotifs.Recent() }));
 app.MapGet("/api/asus", (AsusControl asus) => Results.Json(asus.Snapshot()));
-app.MapPost("/api/asus/refresh", (string? hz, AsusControl asus) =>
+app.MapPost("/api/asus/refresh", (string? hz, AsusControl asus, GHelperSyncBridge sync) =>
 {
     var (ok, error, state) = asus.SetRefreshRate(hz);
+    if (ok) sync.MirrorFromAsusControl(new { refreshRateHz = state.Display.CurrentHz, autoRefreshRate = false });
     return ok ? Results.Json(new { ok = true, state }) : Results.BadRequest(new { ok = false, error, state });
 });
-app.MapPost("/api/asus/fan", (string? mode, AsusControl asus) =>
+app.MapPost("/api/asus/fan", (string? mode, AsusControl asus, GHelperSyncBridge sync) =>
 {
     var (ok, error, state) = asus.SetFanProfile(mode);
+    if (ok) sync.MirrorFromAsusControl(new { fanMode = state.Fan.Mode });
     return ok ? Results.Json(new { ok = true, state }) : Results.BadRequest(new { ok = false, error, state });
 });
-app.MapPost("/api/asus/battery", (int? limit, AsusControl asus) =>
+app.MapPost("/api/asus/battery", (int? limit, AsusControl asus, GHelperSyncBridge sync) =>
 {
     var (ok, error, state) = asus.SetBatteryLimit(limit ?? 80);
+    if (ok) sync.MirrorFromAsusControl(new { batteryLimit = state.Battery.Limit });
     return ok ? Results.Json(new { ok = true, state }) : Results.BadRequest(new { ok = false, error, state });
 });
-app.MapPost("/api/asus/adaptive", (bool? enabled, AsusControl asus) =>
+app.MapPost("/api/asus/adaptive", (bool? enabled, AsusControl asus, GHelperSyncBridge sync) =>
 {
     var (ok, error, state) = asus.SetAdaptiveRefresh(enabled == true);
+    if (ok) sync.MirrorFromAsusControl(new { autoRefreshRate = state.Display.Adaptive, refreshRateHz = state.Display.CurrentHz });
     return ok ? Results.Json(new { ok = true, state }) : Results.BadRequest(new { ok = false, error, state });
 });
 app.MapPost("/api/asus/brightness", (int? level, AsusControl asus) =>
@@ -666,6 +671,44 @@ app.MapPost("/api/omni/action", async (string? action, OmniBridge omni, Cancella
 {
     var (code, payload) = await omni.RunActionAsync(action ?? "", ct);
     return Results.Json(payload, statusCode: code);
+});
+
+// 3-Way Real-Time Unified Sync: PhoneBox <-> Omni Assistant (38421) <-> G-Helper Omni Edition (38422)
+app.MapGet("/api/ghelper/state", async (GHelperSyncBridge sync, AsusControl asus, CancellationToken ct) =>
+    Results.Json(await sync.GetSnapshotAsync(asus, ct)));
+app.MapPost("/api/ghelper/sync", async (HttpRequest req, GHelperSyncBridge sync, AsusControl asus, PushStore push, CancellationToken ct) =>
+{
+    var patch = GHelperSyncBridge.ParsePatchFromQuery(req.Query);
+    if (patch.Count <= 1 && req.ContentLength is > 0 and < 32_768)
+    {
+        try
+        {
+            using var reader = new StreamReader(req.Body);
+            var body = await reader.ReadToEndAsync(ct);
+            if (JsonNode.Parse(body) is JsonObject bodyObj) patch = bodyObj;
+        }
+        catch { }
+    }
+    var (ok, error, state) = await sync.ApplyPatchAsync(patch, asus, push, ct);
+    return ok ? Results.Json(new { ok = true, state }) : Results.BadRequest(new { ok = false, error, state });
+});
+app.MapPost("/api/ghelper/action", async (string? action, GHelperSyncBridge sync, AsusControl asus, PushStore push, CancellationToken ct) =>
+{
+    var (ok, message, state) = await sync.RunActionAsync(action ?? "", asus, push, ct);
+    return ok ? Results.Json(new { ok = true, message, state }) : Results.BadRequest(new { ok = false, message, state });
+});
+// Localhost-only inbound push from Omni (38421) & G-Helper (38422) -> instant SSE broadcast to phone!
+app.MapPost("/api/ghelper/inbound", async (HttpRequest req, GHelperSyncBridge sync, AsusControl asus, PushStore push, CancellationToken ct) =>
+{
+    try
+    {
+        using var reader = new StreamReader(req.Body);
+        var body = await reader.ReadToEndAsync(ct);
+        if (JsonNode.Parse(body) is JsonObject obj)
+            sync.OnInboundSync(obj, asus, push);
+        return Results.Json(new { ok = true });
+    }
+    catch { return Results.BadRequest(new { ok = false }); }
 });
 app.MapPost("/api/theme", async (string? theme, HttpRequest req, ConfigStore cfg, PushStore push) =>
 {
