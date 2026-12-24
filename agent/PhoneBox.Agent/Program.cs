@@ -96,6 +96,7 @@ builder.Services.AddSingleton<AppConsole>();
 builder.Services.AddSingleton<Dictation>();
 builder.Services.AddSingleton<SpectrumAnalyzer>();
 builder.Services.AddSingleton<AudioMixer>();
+builder.Services.AddSingleton<OmniBridge>();
 builder.Services.AddSingleton(sp => new AsusControl(configDir, sp.GetRequiredService<ILogger<AsusControl>>()));
 AddMonitor<SystemMonitor>(builder.Services);
 AddMonitor<MediaMonitor>(builder.Services);
@@ -627,6 +628,44 @@ app.MapPost("/api/clipboard", async (string? text, bool? openUrl, HttpRequest re
     string[] hist;
     lock (clipboardLock) hist = clipboardHistory.ToArray();
     return Results.Json(new { ok = true, text = val, history = hist });
+});
+
+// Omni Assistant Voice & Chat Bridge (Phone <-> PhoneBoxAgent <-> Omni Rust IPC 127.0.0.1:38421)
+app.MapGet("/api/omni/status", async (OmniBridge omni, CancellationToken ct) =>
+    Results.Json(await omni.StatusAsync(ct)));
+app.MapGet("/api/omni/history", (OmniBridge omni) =>
+    Results.Json(new { items = omni.History() }));
+app.MapPost("/api/omni/clear", (OmniBridge omni) =>
+{
+    omni.ClearHistory();
+    return Results.Json(new { ok = true });
+});
+app.MapPost("/api/omni/chat", async (string? text, string? mode, HttpRequest req, OmniBridge omni, CancellationToken ct) =>
+{
+    var prompt = text ?? "";
+    var m = mode;
+    if (string.IsNullOrWhiteSpace(prompt) && req.ContentLength is > 0 and < 16_384)
+    {
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: ct);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (doc.RootElement.TryGetProperty("text", out var tProp) && tProp.ValueKind == JsonValueKind.String)
+                    prompt = tProp.GetString() ?? "";
+                if (doc.RootElement.TryGetProperty("mode", out var mProp) && mProp.ValueKind == JsonValueKind.String)
+                    m = mProp.GetString();
+            }
+        }
+        catch { }
+    }
+    var (code, payload) = await omni.ChatAsync(prompt, m, ct);
+    return Results.Json(payload, statusCode: code);
+});
+app.MapPost("/api/omni/action", async (string? action, OmniBridge omni, CancellationToken ct) =>
+{
+    var (code, payload) = await omni.RunActionAsync(action ?? "", ct);
+    return Results.Json(payload, statusCode: code);
 });
 app.MapPost("/api/theme", async (string? theme, HttpRequest req, ConfigStore cfg, PushStore push) =>
 {

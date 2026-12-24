@@ -19,6 +19,7 @@ import './widgets/spectrum.js';
 import './widgets/asus.js';
 import './widgets/audio.js';
 import './widgets/clipboard.js';
+import { triggerQuickOmniVoice } from './widgets/omni.js';
 import { extractPalette, initLiveBackground } from './live-bg.js';
 export { extractPalette };
 
@@ -58,7 +59,12 @@ export const $ = (id) => document.getElementById(id);
 // The native bridge (window.Android) is in every frame, sandboxed widgets included, so each call carries a key that only
 // the panel's own frames receive (MainActivity.bridgeKey). This wrapper adds it.
 const BRIDGE = ['battery', 'buzz', 'haptic', 'is24Hour', 'pcs', 'selectPc', 'forgetPc', 'setBrightness', 'setHomeScreen', 'setOrientation',
-  'setPinned', 'setVolumeKeys', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'recentNotifs', 'dismissNotif', 'copyText'];
+  'setPinned', 'setVolumeKeys', 'transport', 'sensors', 'version', 'canListen', 'listen', 'stopListening', 'cancelListening', 'trackpad', 'canWake', 'wakePc', 'recentNotifs', 'dismissNotif', 'copyText', 'speak', 'stopSpeaking'];
+
+// Shared speech event dispatcher so Dictation, Omni Voice widget, and 1-tap Quick Mic never collide
+window.onAndroidSpeech = (kind, text, id) => {
+  window.dispatchEvent(new CustomEvent('phonebox-speech', { detail: { kind, text, id } }));
+};
 export const bridge = typeof Android === 'undefined' ? null : Object.fromEntries(BRIDGE.filter((m) => typeof Android[m] === 'function')
   .map((m) => [m, (...args) => Android[m](window.__phoneboxKey || '', ...args)]));
 // Live preview inside the agent's layout editor: the layout comes from the editor (unsaved), not from the agent.
@@ -1550,7 +1556,7 @@ export function handleEvent(e) {
 export const WIDGET_ICONS = { camera: '📹', dictate: '🎙️', spectrum: '📶', 'app-console': '🎛️', discord: '💬', steam: '👥', 'steam-activity': '🔔', rules: '⚡', chargecare: '🔋', nextup: '⏭️', moon: '🌙', wordclock: '🔤', clock: '🕒', weather: '⛅', forecast: '🌦️', media: '🎵', stat: '📈', gauge: '⏲️', chart: '📊', meters: '💾', gpu: '🎮', quotas: '✳️', sessions: '🤖',
   github: '🐙', processes: '⚙️', shortcuts: '🎛️', button: '🔘', worldclock: '🌍', calendar: '📅', pomodoro: '🍅', countdown: '⏳', note: '📝', command: '💻',
   push: '📡', inbox: '📬', label: '🔤', analog: '🕰️', progress: '📆', stopwatch: '⏱️', timer: '⏲️', counter: '🔢', breathe: '🫁', quote: '💬',
-  checklist: '✅', battery: '🔋', topprocs: '🔥', quotaring: '🎯', volume: '🔊', sun: '🌅', air: '🍃', hackernews: '📰', feeds: '🗞️', photos: '🖼️', exchange: '💱', crypto: '🪙', image: '🖼️', pcswitch: '🖥️', asus: '💻', audiomixer: '🎚️', clipboard: '📋' };
+  checklist: '✅', battery: '🔋', topprocs: '🔥', quotaring: '🎯', volume: '🔊', sun: '🌅', air: '🍃', hackernews: '📰', feeds: '🗞️', photos: '🖼️', exchange: '💱', crypto: '🪙', image: '🖼️', pcswitch: '🖥️', asus: '💻', audiomixer: '🎚️', clipboard: '📋', omni: '🎙️' };
 
 // ================================================================= pages
 export const pager = $('pager');
@@ -1752,7 +1758,14 @@ export function buildDots() {
     e.stopPropagation();
     toggleStylePopover();
   });
-  dots.replaceChildren(...pages.map(() => h('i')), pagePauseBtn, styleBtn);
+  const omniMicBtn = h('button', 'omni-quick-btn', icon('mic'));
+  omniMicBtn.type = 'button';
+  omniMicBtn.setAttribute('aria-label', 'Omni Voice');
+  omniMicBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerQuickOmniVoice();
+  });
+  dots.replaceChildren(...pages.map(() => h('i')), pagePauseBtn, styleBtn, omniMicBtn);
   dots.hidden = false;
   syncPagePauseUi();
 }
@@ -2187,7 +2200,7 @@ $('dots').addEventListener('pointerdown', (e) => {
   clearDotsHold();
   if (pages.length < 2 || dimmed || document.body.classList.contains('waking')) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
-  if (e.target.closest('.page-pause, .style-btn')) return;
+  if (e.target.closest('.page-pause, .style-btn, .omni-quick-btn')) return;
   dotsHoldStart = [e.clientX, e.clientY];
   dotsHoldTimer = setTimeout(() => {
     dotsHoldTimer = 0;
@@ -2210,7 +2223,7 @@ $('dots').addEventListener('click', (e) => {
       return;
     }
   }
-  if (e.target.closest('.page-pause, .style-btn')) return;
+  if (e.target.closest('.page-pause, .style-btn, .omni-quick-btn')) return;
   openOverview();
 });
 

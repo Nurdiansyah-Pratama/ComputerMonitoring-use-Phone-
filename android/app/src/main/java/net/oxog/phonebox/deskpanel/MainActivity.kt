@@ -59,6 +59,10 @@ class MainActivity : Activity(), SensorEventListener {
     // Set first in onDestroy: dictation and stream callbacks already queued on the UI thread then skip the destroyed WebView.
     private var destroyed = false
     private val dictation by lazy { Dictation(this) { script -> if (!destroyed) web.evaluateJavascript(script, null) } }
+    private var tts: android.speech.tts.TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private var pendingSpeakText: String? = null
+    private var pendingSpeakLang: String = "id-ID"
     private lateinit var link: AgentLink
     private lateinit var stream: AgentStream
     @Volatile private var resumed = false
@@ -327,6 +331,8 @@ class MainActivity : Activity(), SensorEventListener {
         destroyed = true
         resumed = false
         dictation.cancel(0)
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
+        tts = null
         sensors?.unregisterListener(this)
         unregisterConnectivityWatchers()
         stream.stop()
@@ -585,6 +591,64 @@ class MainActivity : Activity(), SensorEventListener {
 
         @JavascriptInterface
         fun cancelListening(key: String, id: Int) { if (ok(key) && id > 0) dictation.cancel(id) }
+
+        /** Speaks [text] aloud using Android's native TextToSpeech engine (supports Indonesian id-ID & English). */
+        @JavascriptInterface
+        fun speak(key: String, text: String, lang: String): Boolean {
+            if (!ok(key)) return false
+            val clean = text
+                .replace(Regex("```[\\s\\S]*?```"), " ")
+                .replace(Regex("[`*_#>~\\[\\]]"), " ")
+                .replace(Regex("https?://\\S+"), "tautan")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(700)
+            if (clean.isEmpty()) return false
+            val tag = lang.ifBlank { "id-ID" }
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                val engine = tts
+                if (engine == null) {
+                    pendingSpeakText = clean
+                    pendingSpeakLang = tag
+                    tts = android.speech.tts.TextToSpeech(this@MainActivity) { status ->
+                        if (status == android.speech.tts.TextToSpeech.SUCCESS && !destroyed) {
+                            ttsReady = true
+                            val pText = pendingSpeakText
+                            val pLang = pendingSpeakLang
+                            pendingSpeakText = null
+                            if (!pText.isNullOrEmpty()) speakNow(pText, pLang)
+                        }
+                    }
+                } else if (ttsReady) {
+                    speakNow(clean, tag)
+                } else {
+                    pendingSpeakText = clean
+                    pendingSpeakLang = tag
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun stopSpeaking(key: String) {
+            if (!ok(key)) return
+            pendingSpeakText = null
+            runOnUiThread { try { tts?.stop() } catch (_: Exception) {} }
+        }
+    }
+
+    private fun speakNow(text: String, langTag: String) {
+        val engine = tts ?: return
+        try {
+            val locale = java.util.Locale.forLanguageTag(langTag)
+            val res = engine.setLanguage(locale)
+            if (res == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || res == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(java.util.Locale.getDefault())
+            }
+            engine.setSpeechRate(1.06f)
+            engine.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "omni-${System.currentTimeMillis()}")
+        } catch (_: Exception) {}
     }
 
     companion object {

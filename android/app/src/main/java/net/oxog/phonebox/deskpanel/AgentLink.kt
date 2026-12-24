@@ -162,14 +162,15 @@ class AgentLink(private val context: Context) {
     fun request(method: String, pathAndQuery: String): Reply = request(method, pathAndQuery, null, null)
 
     fun request(method: String, pathAndQuery: String, body: ByteArray?, contentType: String?): Reply {
+        val timeout = if (pathAndQuery.startsWith("/api/omni/chat") || pathAndQuery.startsWith("/api/dictate")) 48_000 else 4000
         if (shouldTryUsb()) {
-            usb(method, pathAndQuery, 4000, body, contentType)?.let {
+            usb(method, pathAndQuery, timeout, body, contentType)?.let {
                 route = Route.USB
                 maybePair()
                 return it
             }
         }
-        wifi(method, pathAndQuery, 4000, body, contentType)?.let {
+        wifi(method, pathAndQuery, timeout, body, contentType)?.let {
             route = Route.WIFI
             maybeRefreshMacs()
             return it

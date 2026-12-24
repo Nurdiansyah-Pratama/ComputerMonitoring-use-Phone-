@@ -10,7 +10,11 @@ import { W } from '../registry.js';
 // Each recognition session has an id from the bridge; its events go to the widget that started it, so one widget's
 // session never ends or answers another's.
 const sessions = new Map();
-window.onAndroidSpeech = (kind, text, id) => { const handler = sessions.get(id); if (handler) handler(kind, text); };
+window.addEventListener('phonebox-speech', (e) => {
+  const { kind, text, id } = e.detail || {};
+  const handler = sessions.get(id);
+  if (handler) handler(kind, text);
+});
 
 const MAX_CHARS = 1000; // Dictation.MaxChars on the agent
 
